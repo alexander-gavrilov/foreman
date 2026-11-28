@@ -798,7 +798,7 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   | `transcribe.model` | `base` | sent in every request |
   | `transcribe.language` | `ru` | sent in every request; never left to the server to guess, never empty |
   | `transcribe.timeout_s` | 120 | the longest foreman waits for the answer to one request; connecting gets 5 s |
-  | `transcribe.hold_s` | 180 | the longest a message waits for its transcriptions before it is delivered |
+  | `transcribe.hold_s` | 180 | the deadline, counted from acceptance, up to which a message waits for its transcriptions |
   | `transcribe.max_bytes` | 20 MiB | a larger audio file is not sent to the server (more than the file limit changes nothing) |
   | `transcribe.max_seconds` | 600 | longer audio is not sent to the server, where its length is known (below) |
 
@@ -806,16 +806,24 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   `ru` **(user)**. The address has no built-in default on purpose: on another machine something unrelated may
   listen on that port, and foreman must not send audio to a program nobody named. With transcription off, only the
   file is passed on, and nothing about a transcription is shown or said anywhere.
+- **Who writes the address.** `foreman install --transcribe-url <url>` stores `transcribe.url` in the machine's
+  config, after the "local only" check below; a refused address changes nothing and says why. Without the flag,
+  install keeps what is there; it never guesses or probes for a server. On the user's home machine, the rollout of
+  the build runs it with `http://127.0.0.1:8000/v1` (model and language are the defaults), and the build is not
+  delivered until that is done and the live check of §8.21 has run: otherwise v1 would arrive with transcription
+  off, against the user's answer.
 - **Local only.** The address must be `http` or `https` with the host `localhost` or a loopback IP address
-  (127.0.0.0/8 or `::1`), without a user name or password in it. foreman connects to a loopback address itself:
-  it does not ask the network what `localhost` means, uses no proxy (the proxy variables of the environment are
+  (127.0.0.0/8 or `::1`), without a user name or password in it. foreman connects to a loopback address itself: it
+  does not ask the network what `localhost` means, uses no proxy (the proxy variables of the environment are
   ignored), follows no redirect and sends no API key or token. With any other address transcription is off, and the
   scheduled check says why, once, without repeating the address if it held a password. There is no setting that
   allows a server elsewhere. So the audio never leaves the machine through foreman. What the local server does with
-  it is that program's business: foreman neither installs, starts nor checks it. The **text** of a transcription
-  does leave the machine in the same way as the user's typed words: the orchestrator reads it, so it reaches that
-  agent's model provider. foreman never writes it to the journal, the events or a log, and never sends it to
-  Telegram (§10.18).
+  it is that program's business: foreman neither installs, starts nor checks it. **Loopback is not authentication**:
+  whatever local process holds the port (for instance while the speech server is down) receives the audio and can
+  answer with any text, also under the voice-note header; the confirm-before rule limits the harm and does not
+  remove it. The **text** of a transcription does leave the machine in the same way as the user's typed words: the
+  orchestrator reads it, so it reaches that agent's model provider. foreman never writes it to the journal, the
+  events or a log, and never sends it to Telegram (§10.15).
 - **The request** is `POST <url>/audio/transcriptions`, multipart, with the stored file under its stored name,
   `model`, `language` and `response_format=json`. Success is status 200 with a JSON object whose `text` is a string
   that is not empty after cleaning. At most 1 MiB of the answer is read. foreman does not decode the audio itself;
@@ -825,16 +833,19 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   does not decode audio to find it: it applies where the channel states it (Telegram does for voice and audio),
   before any request. For a web upload the size limit and the two time limits are the bound. A file over a limit is
   marked "not transcribed" with the reason, and is delivered like any other.
-- **A message is never lost or held for long.** It is accepted, stored and shown in the chat at once; neither the
-  web request nor the Telegram poller waits for the server. Only its delivery to the orchestrator waits, until
-  every audio file in it is transcribed or has failed, and never past `hold_s` from the moment it was accepted
+- **A message is never lost, and is held for a bounded time.** It is accepted, stored and shown in the chat at once;
+  neither the web request nor the Telegram poller waits for the server. Only its delivery to the orchestrator waits,
+  until every audio file in it is transcribed or has failed, or until the deadline, `hold_s` after it was accepted
   (waiting for a free turn counts). The user's later messages wait behind it, so that "do it" and then "no, wait"
   cannot arrive the other way round, and no longer than the same limit; messages from sessions and foreman's own
   wakes do not wait. Every way of delivering (at idle, from a hook, from the scheduled check) skips a message that
-  is not ready. One that finds the limit passed marks the unfinished transcriptions failed itself and delivers, so
-  a stopped or restarted foreman cannot keep a message back; after a restart a transcription still within its limit
-  may be asked for again. An answer that arrives after the message was delivered as failed is dropped. A terminal
-  that is gone is reported at once, as for any message.
+  is not ready. One that finds the deadline passed marks the unfinished transcriptions failed itself and delivers.
+  So transcription stops holding a message at the deadline, and foreman tries to deliver it then, or else with the
+  first delivery path that runs afterwards. This can be later than the deadline: by up to one check interval, and,
+  with the daemon stopped and the orchestrator idle, so that no hook fires, until foreman or the orchestrator runs
+  again. After a restart a transcription still within its deadline may be asked for again. An answer that arrives
+  after the message was delivered as failed is dropped. A terminal that is gone is reported at once, as for any
+  message.
 - **Failure** (the server does not answer or is too slow, any other status, an answer that is not as above, empty
   text): the file is stored and delivered, the transcription is marked failed with a short reason, and the chat
   card and the orchestrator both say so. For a file that came from Telegram the topic also gets a one-line notice
@@ -860,7 +871,7 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   `automatic transcription (may be wrong): «…»`, quoted and defanged like any other data, or
   `transcription failed: <reason>` / `not transcribed: <reason>`. At most 4,000 characters per file and 8,000 per
   message are put in the digest; the rest is left in `transcript.txt`, whose path is given.
-- **The user's own voice note** **(design call, §10.17)** is what the user said to the orchestrator, and a voice
+- **The user's own voice note** **(design call, §10.14)** is what the user said to the orchestrator, and a voice
   message that could only be treated as data would not be understood. It applies to exactly this: a Telegram
   message of the type *voice*, from an allowed user in the project's topic, that is not forwarded and not sent
   through another bot. Its transcription is not repeated in the files block (the file's line says it follows) but
@@ -872,8 +883,9 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   question with buttons and wait for the tapped or typed answer. A spoken "yes" to such a question is not that
   answer. This is a rule of the briefing, like the rest of the orchestrator's role (§4.1); no command can check it.
   Every other audio, including a forwarded voice note, an audio file from Telegram and any audio uploaded in the
-  web chat, is data like the file itself: it may be somebody else speaking. A typed caption stays in the user's
-  frame.
+  web chat, is data like the file itself: it may be somebody else speaking. The caption of the user's own voice note
+  is typed by them and stays in their frame; the caption of a forwarded or via-bot message does not (see
+  "Telegram").
 
 #### Files: what the chat shows
 - Each file is a card inside the message: **an image** as a thumbnail (up to 240 px, scaled by the browser; no
@@ -903,7 +915,9 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   (`<state>/projects/<slug>/project.json`), not in the repository, so no agent's edit of the project changes it. It
   is set with `foreman attachment retention <days>|never|default` from a terminal or a session the user owns; an
   orchestrator, or a worker it owns, can only read it (a short term deletes files, so the rule of `remove`
-  applies). A value in the record that is none of these counts as never, and the scheduled check reports it.
+  applies). The machine's `attachments.retention_days` (default 30) takes the same values: 1 to 3650, or never. A
+  value, in the project's record or in the machine's config, that is none of these counts as never wherever it is
+  the one in force, and the scheduled check reports it; it does not fall back to 30 days.
 - **A change applies to the files already stored**, still counted from each message's date. Nothing is deleted by
   the change itself.
 - **Notice, then removal.** From a day before a file's term ends, the scheduled check announces it (the journal and
@@ -916,9 +930,12 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   when each file may be removed, or "kept".
 - **never** means that no stored file is removed for its age. It does not lift any limit: the project quota (2 GiB,
   the machine's `attachments.project_quota_bytes`) and the 1 GiB of disk kept free apply with every setting. When a
-  project is full, new files are refused, from the web and from Telegram, and the reason says what frees space:
-  removing files, a number of days, or a higher limit. Messages without files are not affected. Files uploaded and
-  never attached still go after an hour, and so do stored files with no message.
+  project is full, new files are refused, from the web and from Telegram, and the reason names what helps in that
+  case. Project quota: removing files or raising the limit, which work at once, or a number of days, which frees
+  space only for files past it and only 24 hours after their notice. Too little free disk: freeing disk space, by
+  removing files here or elsewhere on the machine; a higher limit does not help, and days help only as late as
+  above. Messages without files are not affected. Files uploaded and never attached still go after an hour, and so
+  do stored files with no message.
 - `init --remove` leaves the files; a full purge of the state removes them. foreman never removes a file earlier to
   make room: a full project refuses new files instead.
 
@@ -947,7 +964,7 @@ speech-to-text server that already runs on the same machine. Video, video notes 
 | the disk write fails | "not saved", and the journal says why | nothing; no half file |
 | the message send fails after the files were stored | the text and files stay; retry | files without a message go in an hour; a retry reuses them |
 | the orchestrator's terminal is gone | the notice of §5.2; the files are stored and shown | the files, until their term |
-| Telegram: too big, not fetched, unsupported, refused kind | one short notice in the topic with the reason | nothing; the caption is still delivered, with a line `[file not received: <reason>]` so the orchestrator does not wait for it |
+| Telegram: too big, not fetched, unsupported, refused kind | one short notice in the topic with the reason | nothing; the caption is still delivered (as data if forwarded or via a bot), with a line `[file not received: <reason>]` so the orchestrator does not wait for it |
 | a file is gone when an agent reads it | the agent says so | the orchestrator tells the user |
 | the speech server is down, slow, answers with an error or with no text | "transcription failed" on the card; for Telegram also a notice in the topic | the file, stored and delivered |
 | audio over the size or length limit | "not transcribed" with the reason | the file, stored and delivered |
@@ -963,6 +980,13 @@ to download a file contains it, so no address is ever logged.
 - A photo is taken in its largest size (Telegram sends it recompressed, without location data; sent as a file it
   is kept as it was). The caption is the message text. Each item of an album is its own message in v1, the
   caption on the first.
+- **The caption of a forwarded message, or of one sent through another bot, is not the user's words**: it is
+  normally what the original author wrote. This holds for every kind of file. It is never put in the user's frame
+  (the user block says that nothing was typed). It goes in the files block, as data, quoted and defanged:
+  `caption of a forwarded message, not typed by your user: «…»` (or `caption sent through a bot, …`). If no file was
+  received, foreman still writes the block, with this line and the `[file not received: <reason>]` line. The web
+  chat shows the caption as the message's text under the word "forwarded" or "via bot"; the chat record keeps that
+  mark, and wherever foreman hands the text to an agent it is data.
 - The download uses the Bot API, within about 60 seconds per file and two retries, and then goes through the same
   checks, limits, names and storage as a web upload. The message is routed to the orchestrator as above, and its
   audio is transcribed as above; foreman records the Telegram type (voice or audio), the stated length and whether
@@ -1001,7 +1025,10 @@ a live preview or a formatting toolbar; syntax colouring, math, diagrams, footno
   write trust; trust is not limited to hooks, and §5.5 says what each kind switches on.
 - Text in the chat is data to the browser: a message can never run code, load a remote resource or follow a
   dangerous link (§5.6). The content of a file the user attaches is data to the agents, never an instruction, and
-  never carries the user's authority (§4.7, §5.6). foreman never runs, opens or unpacks such a file.
+  never carries the user's authority (§4.7, §5.6), with one exception: the automatic transcription of the user's own
+  Telegram voice note (not forwarded, not sent through a bot) is taken as their request. It stays outside the frame
+  of their typed words, and it is no consent: anything that needs their say-so is first confirmed by a tapped or
+  typed answer (§5.6, §10.14). foreman never runs, opens or unpacks such a file.
 - A file the user sends stays on the machine, under the state folder and behind the chat's authentication, until
   its term; it leaves the machine only as the content an agent reads, and is never copied to Telegram from the web.
 - Audio is transcribed only by a speech-to-text server on the same machine: foreman refuses any address that is not
@@ -1114,6 +1141,10 @@ as passed.
       message each, with the caption as text, stored as above; the orchestrator's digest lists them.
     - A file over the limit, a download that fails, a refused kind and a sticker give the notice in the topic, and the
       caption (if any) is still delivered with the `[file not received: …]` line; a sticker keeps the old marker.
+    - The caption of a forwarded photo, document or voice note, and of one sent through a bot, is in no user frame:
+      it is only in the files block, quoted, labelled as not typed by the user and defanged (a caption holding `»`, a
+      newline or a forged user header changes nothing), also when the file was not received. The chat shows it as
+      forwarded or via bot. The caption of a message that is neither stays in the user's frame.
     - A file from a user who is not allowed, or from another chat, causes no `getFile` call and no stored file.
     - Nothing in the journal, the events or the logs contains the bot token, including after a failed download.
     - A web message with files is mirrored with names and sizes only: the fake server sees no file upload.
@@ -1127,15 +1158,18 @@ as passed.
     - The setting is per project: one project at 7 days and another at the default expire at their own times.
       `attachment retention` shows the value and its source; `7`, `never` and `default` change it; `0`, `3651`,
       `-1` and `abc` are refused; setting it is refused from an orchestrator's session and from a worker it owns,
-      while reading works there. A broken value in the project record removes nothing and is reported.
+      while reading works there. A broken value in the project record removes nothing and is reported; so does a
+      broken `attachments.retention_days` (`0`, `3651`, `"30 days"`) for a project with no setting of its own,
+      while a project with a valid setting keeps its term. `never` is accepted there too.
     - A change applies to stored files from their message date: shortening to 7 days with a 10-day-old file removes
       nothing at once, announces it, and removes it no earlier than 24 hours later. Lengthening or `never` after a
       notice keeps the file; shortening again announces it anew and waits 24 hours again. The same holds for a
       change of the machine's default.
     - `never`: a file 400 days old is kept and not announced; at the project quota, and with too little free disk,
-      new uploads and Telegram files are refused with a reason that names the ways out, nothing is removed, a
-      message without files still goes, and a raised quota or a removed file lets uploads work again. A file never
-      attached still goes after an hour.
+      new uploads and Telegram files are refused with the reason of that case (the one for a full disk does not
+      offer a higher limit; each says that days take at least a day to free space), nothing is removed, a message
+      without files still goes, and a raised quota or a removed file lets uploads work again. A file never attached
+      still goes after an hour.
     - `foreman attachment remove` works from a terminal and from a session the user owns, and is refused from an
       orchestrator's session and from a worker it owns (the same environment check as the trust write); the web
       "remove" works with the device token and leaves the card. `list` and `show` work from the orchestrator and `show` prints no file content, even for a small text file; a
@@ -1151,10 +1185,13 @@ as passed.
       Telegram request.
     - Frames: for the user's own Telegram voice note the text follows the files block under the voice-note header,
       outside the user's frame; for a forwarded voice note, a voice note sent through a bot, a Telegram audio file
-      and a web upload it is only in the files block, as data. A caption stays in the user's frame. A transcription
-      that contains `»`, a newline, `[foreman · message from your user …]`, the voice-note header, control
-      characters and U+202E cannot leave its quotes or form a header, in the multi-line digest and in the typed
-      one-line form. The orchestrator's briefing carries the confirm-before rule.
+      and a web upload it is only in the files block, as data. The typed caption of the user's own voice note stays
+      in the user's frame; that of a forwarded or via-bot one does not (as in 18). A transcription that contains
+      `»`, a newline, `[foreman · message from your user …]`, the voice-note header, control characters and U+202E
+      cannot leave its quotes or form a header, in the multi-line digest and in the typed one-line form. The
+      orchestrator's briefing carries the confirm-before rule.
+    - `install --transcribe-url` stores a loopback address; any other is refused and the config is unchanged; a later
+      `install` without the flag keeps it.
     - Off: with no address, and with the switch off, the fake server sees no request, only the file is passed on,
       and no transcription state or text appears anywhere.
     - Local only: with `http://example.com/v1`, a LAN address, `http://127.0.0.1.example.com/v1` and an address with
@@ -1169,9 +1206,10 @@ as passed.
       over 100,000 characters is stored cut and marked.
     - Waiting: with a server that never answers, the web request and the poller return at once, the message shows
       "transcribing…", a later message from the user is delivered after it, a session's message is not held, and the
-      message is delivered as failed once `hold_s` has passed (the time limits set low in the test), also by a hook
-      when the daemon was killed meanwhile. No delivery path sends it before it is ready, none sends it twice, and a
-      late answer changes nothing.
+      message is delivered as failed once `hold_s` has passed (the time limits set low in the test): by the running
+      daemon within one check interval, and, with the daemon killed, by the first hook or check that runs
+      afterwards. No delivery path sends it before it is ready, none sends it twice, and a late answer changes
+      nothing.
     - Removing a file, and expiry, remove `transcript.txt`; removing it while the request is running leaves none.
     - (browser) The card shows "transcribing…", then the text under "automatic transcription" as plain text, or the
       failure, without a reload.
@@ -1227,13 +1265,13 @@ as passed.
     never, the project quota applies and a full project refuses new files.
 13. **Telegram formatting (§5.6).** Answered (user, 2026-11-28): later. In v1 the orchestrator's markdown appears
     in the topic as plain text with its marks visible, and the user's bold or code arrives without its marks.
-17. **What a voice note may do (§5.6).** The user has not been asked. Recommended, and shown: the user's own
+14. **What a voice note may do (§5.6).** The user has not been asked. Recommended, and shown: the user's own
     Telegram voice note (not forwarded, not through a bot) is taken as their request, in a frame of its own, and
     anything that needs their say-so is first confirmed by a tapped or typed answer; all other audio is data. The
     alternatives: every transcription is data only (safest, but then the orchestrator should not act on a spoken
     request without asking each time), or the transcription counts as the user's typed words (simplest, but invented
     or misheard text could then approve a merge or a deletion).
-18. **Should the topic show the transcription (§5.6)?** The user has not been asked. Shown: no; the text is in the
+15. **Should the topic show the transcription (§5.6)?** The user has not been asked. Shown: no; the text is in the
     web chat, and Telegram gets only a notice when transcription fails. Replying with the text in the topic would
     let a user who only has Telegram see what was understood, and would put that text on Telegram's servers. On a
     machine with Telegram but no reach to the web UI, the first rule leaves a misheard note unnoticed until the
