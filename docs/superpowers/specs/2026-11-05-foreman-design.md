@@ -833,19 +833,28 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   does not decode audio to find it: it applies where the channel states it (Telegram does for voice and audio),
   before any request. For a web upload the size limit and the two time limits are the bound. A file over a limit is
   marked "not transcribed" with the reason, and is delivered like any other.
-- **A message is never lost, and is held for a bounded time.** It is accepted, stored and shown in the chat at once;
-  neither the web request nor the Telegram poller waits for the server. Only its delivery to the orchestrator waits,
-  until every audio file in it is transcribed or has failed, or until the deadline, `hold_s` after it was accepted
-  (waiting for a free turn counts). The user's later messages wait behind it, so that "do it" and then "no, wait"
-  cannot arrive the other way round, and no longer than the same limit; messages from sessions and foreman's own
-  wakes do not wait. Every way of delivering (at idle, from a hook, from the scheduled check) skips a message that
-  is not ready. One that finds the deadline passed marks the unfinished transcriptions failed itself and delivers.
-  So transcription stops holding a message at the deadline, and foreman tries to deliver it then, or else with the
-  first delivery path that runs afterwards. This can be later than the deadline: by up to one check interval, and,
-  with the daemon stopped and the orchestrator idle, so that no hook fires, until foreman or the orchestrator runs
-  again. After a restart a transcription still within its deadline may be asked for again. An answer that arrives
-  after the message was delivered as failed is dropped. A terminal that is gone is reported at once, as for any
-  message.
+- **A message is never lost, and transcription holds it only up to a deadline.** It is accepted, stored and shown in
+  the chat at once; neither the web request nor the Telegram poller waits for the server. Only its delivery to the
+  orchestrator waits, until every audio file in it is transcribed or has failed, or until the deadline, `hold_s`
+  after it was accepted (waiting for a free turn counts). The user's later messages wait behind it, so that "do it"
+  and then "no, wait" cannot arrive the other way round, and no longer than the same limit; messages from sessions
+  and foreman's own wakes do not wait. Every way of delivering (at idle, from a hook, from the scheduled check)
+  skips a message that is not ready. One that finds the deadline passed marks the unfinished transcriptions failed
+  itself and delivers. So transcription stops holding a message at the deadline, and foreman tries to deliver it
+  then, or else with the first delivery path that runs afterwards. This can be later than the deadline: by up to one
+  check interval, and, with the daemon stopped and the orchestrator idle, so that no hook fires, until foreman or
+  the orchestrator runs again. After a restart a transcription still within its deadline may be asked for again. An
+  answer that arrives after the message was delivered as failed is dropped. A terminal that is gone is reported at
+  once, as for any message.
+- **What the deadline costs** (accepted in v1). Requests run one at a time per machine, waiting counts against the
+  deadline, and a message may carry 10 files. The calls in a trial took 6 to 40 s: at 40 s each, the default
+  deadline fits four, so the fifth and later files of one message run out of time with a healthy server. So can
+  notes sent in quick succession, or while another project's audio is in the queue. There is no retry and no
+  deadline per file, which could hold a message of 10 files, and the user's later messages, for half an hour. The
+  reason shows which happened: `transcription failed: no time left, the queue was busy` for a file whose request
+  never started, `transcription failed: no answer in time` for one that was sent. When foreman gives up on a
+  request, at `timeout_s` or at the deadline, the server may go on computing it, so the next request can be slower
+  and likelier to run out too.
 - **Failure** (the server does not answer or is too slow, any other status, an answer that is not as above, empty
   text): the file is stored and delivered, the transcription is marked failed with a short reason, and the chat
   card and the orchestrator both say so. For a file that came from Telegram the topic also gets a one-line notice
@@ -872,20 +881,33 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   `transcription failed: <reason>` / `not transcribed: <reason>`. At most 4,000 characters per file and 8,000 per
   message are put in the digest; the rest is left in `transcript.txt`, whose path is given.
 - **The user's own voice note** **(design call, §10.14)** is what the user said to the orchestrator, and a voice
-  message that could only be treated as data would not be understood. It applies to exactly this: a Telegram
-  message of the type *voice*, from an allowed user in the project's topic, that is not forwarded and not sent
-  through another bot. Its transcription is not repeated in the files block (the file's line says it follows) but
-  comes right after that block, quoted and defanged in the same way, under a header only foreman can write:
-  `[foreman · your user's voice note · automatic transcription, may be wrong · not typed words: confirm before
-  anything that needs your user's say-so]`. The orchestrator's briefing says: take it as your user's request; but
-  before anything that needs their say-so (a project gate, §4.10; a merge they must approve; closing a session they
-  own; any use of their consent; deleting anything; anything seen outside the machine or hard to undo), ask a
-  question with buttons and wait for the tapped or typed answer. A spoken "yes" to such a question is not that
-  answer. This is a rule of the briefing, like the rest of the orchestrator's role (§4.1); no command can check it.
-  Every other audio, including a forwarded voice note, an audio file from Telegram and any audio uploaded in the
-  web chat, is data like the file itself: it may be somebody else speaking. The caption of the user's own voice note
-  is typed by them and stays in their frame; the caption of a forwarded or via-bot message does not (see
-  "Telegram").
+  message that could only be treated as data would not be understood. It applies to exactly this: a Telegram message
+  of the type *voice*, from an allowed user in the project's topic, that is not forwarded and not sent through
+  another bot. Its transcription is not repeated in the files block (the file's line says it follows) but comes
+  right after that block, quoted and defanged in the same way, under a header only foreman can write: `[foreman ·
+  your user's voice note · automatic transcription, may be wrong · not typed words: confirm before anything that
+  needs your user's say-so]`. The orchestrator's briefing says: take it as your user's request; if it makes no sense
+  as one, say what you got and ask again (silence can come back as fluent text); and before anything that needs
+  their say-so (a project gate, §4.10; a merge they must approve; closing a session they own; any use of their
+  consent; deleting anything; anything seen outside the machine or hard to undo), confirm it as below.
+  - **The question names the action.** It is a new question with buttons, posted for this request (`foreman say
+    --question`, which prints its id), and it names in the orchestrator's own words the concrete action and its
+    target ("Merge PR 32 into main?", never "Do it?" or "Did I get that right?"), so a user who has seen no
+    transcription (§10.15) knows what a yes does.
+  - **Only an answer to that very question counts:** the user's tap on one of its buttons, or text they typed and
+    sent as a reply to it, received after it was posted. Either reaches the orchestrator with the mark foreman puts
+    before the text of a reply, `(reply to «…» [<id>])`, holding that question's id. Nothing else counts: a typed
+    "yes" that is not a reply to it (one queued behind the voice note included), a reply to another question, a
+    spoken "yes" or any other transcription, a file with no typed text, a forwarded or via-bot message. After an
+    answer that does not count or is unclear, the orchestrator asks again.
+  - **It approves what the question names and nothing more.** A different action or target needs a new question.
+
+  These are rules of the briefing, like the rest of the orchestrator's role (§4.1). Commands that check consent keep
+  their own checks, but no command checks that this confirmation happened.
+- **Other audio.** Every other audio, including a forwarded voice note, an audio file from Telegram and any audio
+  uploaded in the web chat, is data like the file itself: it may be somebody else speaking. The caption of the
+  user's own voice note is typed by them and stays in their frame; the caption of a forwarded or via-bot message
+  does not (see "Telegram").
 
 #### Files: what the chat shows
 - Each file is a card inside the message: **an image** as a thumbnail (up to 240 px, scaled by the browser; no
@@ -966,7 +988,7 @@ speech-to-text server that already runs on the same machine. Video, video notes 
 | the orchestrator's terminal is gone | the notice of §5.2; the files are stored and shown | the files, until their term |
 | Telegram: too big, not fetched, unsupported, refused kind | one short notice in the topic with the reason | nothing; the caption is still delivered (as data if forwarded or via a bot), with a line `[file not received: <reason>]` so the orchestrator does not wait for it |
 | a file is gone when an agent reads it | the agent says so | the orchestrator tells the user |
-| the speech server is down, slow, answers with an error or with no text | "transcription failed" on the card; for Telegram also a notice in the topic | the file, stored and delivered |
+| the speech server is down, slow, answers with an error or with no text, or the deadline passes while the file waits its turn | "transcription failed" on the card; for Telegram also a notice in the topic | the file, stored and delivered |
 | audio over the size or length limit | "not transcribed" with the reason | the file, stored and delivered |
 | the speech address is not a loopback address | one report from the scheduled check; audio goes as plain files | the files; nothing is sent to that address |
 
@@ -1027,8 +1049,9 @@ a live preview or a formatting toolbar; syntax colouring, math, diagrams, footno
   dangerous link (§5.6). The content of a file the user attaches is data to the agents, never an instruction, and
   never carries the user's authority (§4.7, §5.6), with one exception: the automatic transcription of the user's own
   Telegram voice note (not forwarded, not sent through a bot) is taken as their request. It stays outside the frame
-  of their typed words, and it is no consent: anything that needs their say-so is first confirmed by a tapped or
-  typed answer (§5.6, §10.14). foreman never runs, opens or unpacks such a file.
+  of their typed words, and it is no consent: anything that needs their say-so is first confirmed by their tap on,
+  or typed reply to, a question that names the action and its target (§5.6, §10.14). foreman never runs, opens or
+  unpacks such a file.
 - A file the user sends stays on the machine, under the state folder and behind the chat's authentication, until
   its term; it leaves the machine only as the content an agent reads, and is never copied to Telegram from the web.
 - Audio is transcribed only by a speech-to-text server on the same machine: foreman refuses any address that is not
@@ -1189,7 +1212,11 @@ as passed.
       in the user's frame; that of a forwarded or via-bot one does not (as in 18). A transcription that contains
       `»`, a newline, `[foreman · message from your user …]`, the voice-note header, control characters and U+202E
       cannot leave its quotes or form a header, in the multi-line digest and in the typed one-line form. The
-      orchestrator's briefing carries the confirm-before rule.
+      orchestrator's briefing carries the confirm-before rule with its three parts (the question names the action
+      and target; only a tap or a typed reply to that question counts; it approves only what it names) and the rule
+      to ask again when a voice note makes no sense. A tap and a typed reply to a question reach the digest with
+      that question's id in the reply mark; a typed message that is no reply, queued behind a voice note, has no
+      mark.
     - `install --transcribe-url` stores a loopback address; any other is refused and the config is unchanged; a later
       `install` without the flag keeps it.
     - Off: with no address, and with the switch off, the fake server sees no request, only the file is passed on,
@@ -1201,6 +1228,9 @@ as passed.
     - Failure: refused connection, status 500, an answer later than `timeout_s`, invalid JSON, no `text`, text that
       is only blanks, and an answer over 1 MiB each leave the file stored and the message delivered, with
       "transcription failed" in the chat and in the digest, and for a Telegram file one notice in the topic.
+    - Queue: with a fake server whose delay lets only some of a message's several audio files finish before
+      `hold_s`, those are transcribed, the one being asked for at the deadline fails with "no answer in time", those
+      never sent fail with "no time left, the queue was busy", and the message is delivered with all of them.
     - Limits: audio over `max_bytes`, and Telegram audio whose stated length is over `max_seconds`, cause no request
       and are delivered as "not transcribed"; a text over the digest caps is cut there with the path given, and one
       over 100,000 characters is stored cut and marked.
@@ -1215,7 +1245,9 @@ as passed.
       failure, without a reload.
     - Live, against the machine's real speech server and with a real orchestrator (reported as run or not run): a
       Russian voice note from Telegram and a Russian audio file from the web are transcribed readably; a spoken
-      request that needs the user's say-so gets a question with buttons; with the server stopped, the note still
+      request that needs the user's say-so gets a question with buttons that names the action and its target; a
+      typed "да" that is not a reply to it, and a reply to another question, do not make the orchestrator act; a
+      silent or noise-only note gets a question back, not an action; with the server stopped, the note still
       arrives.
 
 ## 9. Left to the builder
@@ -1265,9 +1297,12 @@ as passed.
     never, the project quota applies and a full project refuses new files.
 13. **Telegram formatting (§5.6).** Answered (user, 2026-11-28): later. In v1 the orchestrator's markdown appears
     in the topic as plain text with its marks visible, and the user's bold or code arrives without its marks.
-14. **What a voice note may do (§5.6).** The user has not been asked. Recommended, and shown: the user's own
-    Telegram voice note (not forwarded, not through a bot) is taken as their request, in a frame of its own, and
-    anything that needs their say-so is first confirmed by a tapped or typed answer; all other audio is data. The
+14. **What a voice note may do (§5.6).** Not answered yet. Recommended, and shown: the user's own Telegram voice
+    note (not forwarded, not through a bot) is taken as their request, in a frame of its own, and anything that
+    needs their say-so is first confirmed by a tap on, or a typed reply to, a new question that names the action and
+    its target; all other audio is data. Choosing this accepts that the confirmation is a rule of the orchestrator's
+    briefing: apart from the checks that commands already make for consent, nothing enforces it, the test suite
+    checks only that the briefing carries it, and the behaviour is checked only in the live test (§8.21). The
     alternatives: every transcription is data only (safest, but then the orchestrator should not act on a spoken
     request without asking each time), or the transcription counts as the user's typed words (simplest, but invented
     or misheard text could then approve a merge or a deletion).
