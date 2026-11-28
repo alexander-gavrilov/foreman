@@ -128,13 +128,26 @@ direction is the same command under the same rules **(design call)**.
   - **No file access.** The orchestrator still cannot change project files or git state, still does not read
     transcripts, and sees a session's work folder only when given its path (§4.1, §4.9).
   - **No change of role.** Only a worker is handed over. A session whose role is orchestrator is refused: `foreman
-    orchestrator adopt` is its command, and a session never hands over itself.
+    orchestrator adopt` is its command. A worker may be handed over by an agent in that very session (below); it
+    then cannot take itself back, because the session is the orchestrator's from then on.
 - *One loss, on purpose.* A session owned by the orchestrator counts as a session "of the orchestrator's side"
   (§5.5), as does every worker the orchestrator opened. From then on it cannot run `foreman init`, `close
   --user-consent` or `session own`, and cannot trigger a trust write. `--to user` gives that back.
-- *Who changes the owner.* Only the user.
-  - **The user, in a terminal, or an agent in a session the user owns** (the same standing as `init` and `close
-    --user-consent`: an agent acts for the user there), runs the command and the change is made at once.
+- *Who changes the owner.* Only the user, or an agent acting as the user.
+  - **The user, in a terminal, or an agent in a session the user owns** runs the command and the change is made at
+    once **(user)**. This is the same standing as `init` and `close --user-consent`: such an agent is the user's
+    own, started by the user and acting for them (§5.5). Exactly what the agent's run does:
+    - it asks no question and needs no `Да`: the question below is only for the orchestrator;
+    - it may name any open worker of any initialised project, not only its own session, in either direction;
+    - it is made as the user's call, so the journal row names the agent's session as the one that ran it, and the
+      user as the one who asked (through that session);
+    - what it cannot do: answer the question, or make a message count as an answer (a message from a session is
+      data, and `foreman reply-user` does not count); change an owner from a session the orchestrator owns; touch
+      permissions, trust or file access (above).
+    What stops such an agent from handing over sessions the user did not mean is only that it is the user's agent.
+    Nothing in foreman limits it to its own session, and an agent that reads untrusted data and is steered by it can
+    change owners. The user accepted this for the standing it gives `init` and `--user-consent`; the journal shows
+    every case, and `--to user` undoes one, until a `close`.
   - **The orchestrator never changes an owner.** When it runs the command, nothing changes: foreman puts a question
     to the user (next bullet) and changes the owner only on the user's answer. The orchestrator never passes
     `--user-consent` (§4.10), and that does not change: the guard still refuses the option.
@@ -145,9 +158,11 @@ direction is the same command under the same rules **(design call)**.
      as below, so that the user is not asked about something that cannot be done, and records a **request**: the
      sessions, the direction, the time and the orchestrator that asked. If a request for the same sessions and the
      same direction is still waiting, no second question is posted. At most five requests wait per project
-     **(design call)**.
+     **(user)**.
   2. foreman itself posts the question to the project's chat, and so to its Telegram topic, with the buttons
-     **Да** and **Нет**, in the user's language, in foreman's own words. The text names each session by title and id,
+     **Да** and **Нет**, in the user's language, in foreman's own words **(user)**. The buttons carry short labels
+     that begin with what tells them apart, so that they stay readable on a phone; everything else is in the text
+     of the message, not on the buttons. The text names each session by title and id,
      says who owns it now and who will, and says what the change gives (the orchestrator may close and rotate the
      session) and does not give (permissions, trust, file access). The orchestrator cannot word the question, add to
      it, or reuse an earlier one: a question it wrote itself ("shall I show the logs of s-1?") is never a grant.
@@ -155,7 +170,7 @@ direction is the same command under the same rules **(design call)**.
      project through the authenticated web UI or the project's Telegram topic (§5.2, §5.3), whose text is exactly
      `Да` (a tap sends exactly that; so does typing it). `Нет` closes the request. Anything else, and a message
      from a session, a wake, terminal output (all data, §7) or a message entered with `foreman reply-user` from a
-     terminal, leaves it waiting. A request lapses after 30 minutes **(design call)**. An answer is used once: a
+     terminal, leaves it waiting. A request lapses after 30 minutes **(user)**. An answer is used once: a
      second `Да`, or one to a lapsed or closed request, changes nothing and the chat says so.
   4. On `Да`, foreman checks everything again, as for any call (below), and makes the change itself, as one call,
      all or nothing. The chat gets one line saying what changed (or why nothing did) and the orchestrator is woken
@@ -190,7 +205,8 @@ direction is the same command under the same rules **(design call)**.
   that changes nothing and asks nothing writes nothing.
 - *What the web UI shows.* The question is in the chat with its two buttons, and in the Telegram topic with the
   same ones. The Sessions list in the drawer (§5.2) shows each session's owner, and a change shows there without a
-  reload. There is no hand-over button in the drawer in the first release **(design call)**.
+  reload. There is no hand-over button in the drawer in this change. One comes later, with the cards of the
+  Sessions drawer: an authenticated action of the user's own that needs no question **(user)**.
 - *Taking it back.* `foreman session own <session> --to user`, by the user in a terminal or by an agent in a session
   the user owns; or the user asks the orchestrator in the chat, and it asks the question above (`--to user`). From
   then on the orchestrator cannot close the session without consent again. A `close` that already happened is not
@@ -207,7 +223,7 @@ direction is the same command under the same rules **(design call)**.
   | no `--to`, or a value other than `orchestrator` or `user` | the usage |
   | no such session; a title that is ambiguous | the candidates, and "use the id" |
   | the session is closed | "already closed" |
-  | the session's role is orchestrator, or it is the caller | "use `foreman orchestrator adopt`" |
+  | the session's role is orchestrator | "use `foreman orchestrator adopt`" |
   | the session belongs to another project, caller is the orchestrator | the project's name, and where to ask |
   | caller is a worker the orchestrator owns | "only the user hands over sessions" |
   | five requests are already waiting in the project (orchestrator) | "wait for the user's answers" |
@@ -763,6 +779,8 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
 - Who owns a session decides who may close it. Only the user changes it: at a terminal, from a session the user
   owns, or by answering **Да** to a question that foreman itself worded (§4.2). The orchestrator can only ask. Free
   text, a message from a session, a wake or terminal output never changes an owner, and every change is in the journal.
+  An agent in a session the user owns is the user's own and is not asked (§4.2): a steered agent there can change
+  owners, the same as it can run `init` and pass `--user-consent`.
 - foreman never grants permissions to itself (§4.12). The one trust it grants is the narrow, recorded write of
   §5.5, on the user's consent at `init`. An orchestrator, a worker it owns or a message cannot make it
   write trust; trust is not limited to hooks, and §5.5 says what each kind switches on.
@@ -827,7 +845,11 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
     d. The orchestrator is refused (no question) for: a session of another project; a session whose role is
        orchestrator; a closed one; a sixth waiting request. A session that changes owner, closes or turns into
        another role between the question and the `Да` makes the `Да` change nothing, and the chat says why.
-    e. A worker the orchestrator owns runs it: refused. An agent in a user-owned session runs it: done at once.
+    e. A worker the orchestrator owns runs it: refused. An agent in a user-owned session runs it: done at once, with
+       no question, for its own session and for another user-owned session, also of another project, and back with
+       `--to user`; the journal row names that agent's session as the one that ran it. After an agent hands over its
+       own session it can no longer run the command from it. A message from a session, or `foreman reply-user`,
+       does not answer a question.
     f. Several sessions in one call, one of them closed or of the wrong role: nothing changes, nothing is asked, and
        every reason is printed. Two already owned and one not: the one changes (or is asked about), the two are
        reported and skipped. A session named by id and by title counts once. An ambiguous title is refused with the
@@ -862,10 +884,3 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
    `config.toml`, rules), after showing the user what it contains? §5.5 says no, the user does it by hand.
    Whatever the answer, a config file that a worker drops into a worktree after `init` takes effect before the
    scheduled check reports it; the user should accept that knowingly.
-14. For the handover of §4.2: is 30 minutes the right life for a question, with at most five waiting? The rule that
-    the orchestrator can only ask, and that foreman words the question, was decided for the user (option "confirm by
-    button" of the review of PR 33), and is relayed by the orchestrator: the user is asked to confirm it.
-15. May an agent in a session the user owns run `session own` (as with `init` and `--user-consent`), or only the user
-    at a terminal, or only for its own session?
-16. Should the Sessions drawer have a hand-over and take-back button (an authenticated action by the user themselves,
-    with no question needed)? The first release has none; the chat does it.
