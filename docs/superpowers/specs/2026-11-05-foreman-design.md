@@ -128,13 +128,15 @@ direction is the same command under the same rules **(design call)**.
   - **No file access.** The orchestrator still cannot change project files or git state, still does not read
     transcripts, and sees a session's work folder only when given its path (§4.1, §4.9).
   - **No change of role.** Only a worker is handed over. A session whose role is orchestrator is refused: `foreman
-    orchestrator adopt` is its command. A worker may be handed over by an agent in that very session (below); it
-    then cannot take itself back, because the session is the orchestrator's from then on.
+    orchestrator adopt` is its command. An agent in that very session may ask for its own session to be handed
+    over (below); once it is, it cannot take itself back, because the session is the orchestrator's from then on.
 - *One loss, on purpose.* A session owned by the orchestrator counts as a session "of the orchestrator's side"
-  (§5.5), as does every worker the orchestrator opened. From then on it cannot run `foreman init`, `close
-  --user-consent` or `session own`, and cannot trigger a trust write. `--to user` gives that back.
+  (§5.5), as does every worker the orchestrator opened. From then on it cannot run `foreman init` (§5.5) or `session own`
+  (above), and cannot trigger a trust write. `--to user` gives that back. `close --user-consent` is not on this
+  list: foreman does not refuse it to such a worker today (only the guard refuses it, and only to the orchestrator),
+  and open question 16 covers it.
 - *Who changes the owner.* Only the user **(user)**: at a terminal, where the change is made at once, or by answering
-  a question that foreman itself worded, where it is made on that answer. **No agent's run ever changes an owner.**
+  a question that foreman itself worded, where it is made on that answer. **No run of the command by an agent that foreman can tie to a session changes an owner.**
   foreman cannot tell an agent the user asked from one the orchestrator asked (`foreman send` reaches any session,
   §5.1) or one steered by data it read, so an agent's run is never taken as the user's word. The caller is classified
   by its session record, as in §5.5 (`trust.orchestrator_side()`):
@@ -182,7 +184,9 @@ direction is the same command under the same rules **(design call)**.
      from a session, a wake, terminal output (all data, §7) or a message that did not come through the web UI or
      Telegram, leaves it waiting. A request lapses after 30 minutes **(user)**. An answer is used once: a
      second `Да`, or one to a lapsed or closed request, changes nothing and the chat says so.
-  4. A request is **cancelled** when any session it names changes owner or role, or closes, by any route (a
+  4. A request is **cancelled** when any session it names changes owner or role, closes, or is rotated (the frozen
+     old session stays open with the same owner and role, and a `Да` must not apply to it instead of its successor),
+     by any route (a
      terminal `own` and then `--to user` included: the old `Да` must not apply to the new state). A `Да` to a
      cancelled request changes nothing, and the chat says so. On `Да` to a live request foreman checks everything
      again, as for any call (below), and makes the change itself, as one call,
@@ -197,8 +201,16 @@ direction is the same command under the same rules **(design call)**.
   is authenticated are refused in **every agent session**, whatever its role or owner, as `init` is refused in a
   session of the orchestrator's side (§5.5): `foreman web pair`, and `foreman telegram set-token`, `set-chat` and
   `allow-user`. They run from a terminal only. Otherwise an agent could pair a device and answer its own question.
-  Out of scope, as in §5.5: an agent that runs as the user and removes the session environment it was started with
-  (it then looks like a terminal), and one that reads or edits foreman's state files directly.
+  Out of scope, as in §5.5, and stated as limits of this rule:
+  - an agent that runs as the user and removes the session environment it was started with (it then looks like a
+    terminal), and one that reads or edits foreman's state files directly;
+  - **an agent foreman cannot tie to a session record** (started outside an initialised project, or with its hooks
+    not loaded) counts as a terminal: its `own` is immediate and it may pair and add Telegram users;
+  - **an agent that has the user's own channels**: the user's logged-in Telegram or paired browser (§5.3 gives an
+    agent a desktop with a browser), or a tool that sends from the user's account, can send or tap `Да` as the user,
+    and the orchestrator can message such an agent and ask it to. Foreman cannot tell that from the user;
+  - **devices and Telegram users that agents paired or added before this change** stay valid, until the user lists
+    them with `foreman web devices` and removes them with `revoke` (and the Telegram users with the same care).
 - *Naming sessions.* One or more per call. Each is a session id (`s-…`, unique everywhere; the form to prefer) or a
   title, resolved as `close` resolves it: a title is compared as a whole, exactly (any characters, spaces and
   symbols included; never found inside a longer text), and looked up in the caller's project, or in the one given
@@ -223,7 +235,7 @@ direction is the same command under the same rules **(design call)**.
   answer) and, for a change made on an answer, the session that ran the command and so asked for it: its id, and
   whether it is the orchestrator or an agent in a user-owned session, since foreman cannot know whether the user
   asked that agent. A request also adds a
-  row when it is made and when it ends without a change (declined, lapsed, failed). foreman writes the rows
+  row when it is made and when it ends without a change (declined, lapsed, cancelled, failed). foreman writes the rows
   itself, and the change and its row go together: if the row cannot be written, the owner is not changed. A call
   that changes nothing and asks nothing writes nothing.
 - *What the web UI shows.* The question is in the chat with its two buttons, and in the Telegram topic with the
@@ -546,6 +558,8 @@ Rules:
 - **Telegram setup** is done by an agent, not by the user. The user gives Claude Code access to a desktop
   with a browser. Through Telegram in that browser, the agent creates the bot, the group, turns on topics
   and makes the bot an admin **(user)**. On a machine without Telegram, this step is skipped.
+  The commands that the setup runs (`foreman telegram set-token`, `set-chat`, `allow-user`) are refused in agent
+  sessions by §4.2, which this sentence contradicts: open question 17 asks the user how they are run.
 
 ### 5.4 Install and project setup
 - The user says "установи плагин" to any supported agent, and the agent does the rest **(user)**.
@@ -808,7 +822,9 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
   question that foreman itself worded (§4.2). An agent's run of the command, the orchestrator's or an agent's in a
   session the user owns, only asks. Free text, a message from a session, a wake or terminal output never changes an
   owner, and every change is in the journal. Pairing a device and setting who counts as the user in Telegram are
-  refused in every agent session, so no agent can forge an answer.
+  refused in every agent session that foreman can tie to a record, so these commands do not let an agent forge an
+  answer. §4.2 lists what remains outside that rule (an agent with the user's own channels, an unregistered agent,
+  earlier pairings).
 - One path stays as it is, and is stated plainly: the orchestrator can message an agent in a session the user owns
   (`foreman send` reaches any session) and ask it to run `close --user-consent` or `init`, and those run at once. A
   steered agent there can do the same on its own. This change does not touch them; open question 16 asks the user.
@@ -883,7 +899,8 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
        waiting request. A session that changes owner, closes or turns into
        another role between the question and the `Да`, by any route, cancels the request: the `Да` changes nothing and
        the chat says why. That holds also for a terminal `own` followed by `--to user` on the same session: the old `Да`
-       does not apply.
+       does not apply. A session that is rotated while its request waits cancels the request: `Да` does not change
+       the frozen old session, and the journal has a `cancelled` row.
     e. A worker the orchestrator owns runs it: refused. An agent in a user-owned session runs it: **the owner does
        not change and a question is posted**, for its own session and for another user-owned session, also of another
        project (the question is in that project's chat), and back with `--to user`; on `Да` the journal row names that
@@ -930,5 +947,18 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
 16. For `close --user-consent` and `init`, the same path as in §4.2 stays open: the orchestrator can message an agent
     in a session the user owns and ask it to run either, and both are immediate. The handover now asks the user
     through foreman's own question in that case (decided). Should `close --user-consent` do the same (a foreman
-    Да / Нет question for an agent's run, a terminal immediate), and `init`, which writes trust (§5.5)? The change would
+    Да / Нет question for an agent's run, a terminal immediate), and `init`, which writes trust (§5.5), and for a worker the orchestrator owns, which foreman does not stop from
+    passing `--user-consent` either? The change would
     be to those commands, so it needs its own spec change; until it is made, §7 states the path plainly.
+17. Telegram setup is done by an agent **(user)** (§5.3), and `docs/telegram-setup-runbook.md` step 7 has the setup
+    agent run `foreman telegram set-token`, `set-chat` and `allow-user`. §4.2 refuses all three in every agent
+    session, because `allow-user` and `set-chat` decide who counts as the user in Telegram and so who can answer the
+    handover question. Both cannot be built. Which rule?
+    (a) The agent does the browser part (bot, group, topics, admin); the user runs the three commands in a real
+    terminal (a `!` command inside an agent session carries that session's environment and is refused too). §5.3 and
+    the runbook are amended.
+    (b) The setup agent keeps all three; §4.2 then names an exception, and the user accepts that such an agent can
+    add a Telegram user and answer.
+    (c) Only `set-chat` and `allow-user` (the two that add Telegram users) are refused to agents; `set-token` stays
+    with the agent.
+    Until the user decides, §4.2 stands as written and §5.3 points at this question.
