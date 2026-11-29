@@ -646,7 +646,8 @@ user may run `foreman init`; an orchestrator or a worker it owns may not trigger
 The user asked for three things in the web chat **(user)**: a multi-line input that takes markdown, messages drawn
 with their markdown, and files attached to a message, with the same thought given to Telegram. Numbers below are
 defaults; each is a config override. Where a rule has an open question, §10 says which, and the rule shown is the
-recommended answer. §10 also records the user's answers of 2026-11-28 to the questions that were open (8-13).
+recommended answer. §10 also records the user's answers to this section's questions: 8-13 (2026-11-28) and 14
+(2026-11-29).
 
 #### Typing (web)
 - **The field is multi-line.** It starts as one line, grows with its content up to about 10 lines or 40% of the
@@ -890,7 +891,7 @@ speech-to-text server that already runs on the same machine. Video, video notes 
   `automatic transcription (may be wrong): «…»`, quoted and defanged like any other data, or
   `transcription failed: <reason>` / `not transcribed: <reason>`. At most 4,000 characters per file and 8,000 per
   message are put in the digest; the rest is left in `transcript.txt`, whose path is given.
-- **The user's own voice note** **(design call, §10.14)** is what the user said to the orchestrator, and a voice
+- **The user's own voice note** **(user, §10.14)** is what the user said to the orchestrator, and a voice
   message that could only be treated as data would not be understood. It applies to exactly this: a Telegram message
   of the type *voice*, from an allowed user in the project's topic, that is not forwarded and not sent through
   another bot. Its transcription is not repeated in the files block (the file's line says it follows) but comes
@@ -1327,15 +1328,14 @@ as passed.
     never, the project quota applies and a full project refuses new files.
 13. **Telegram formatting (§5.6).** Answered (user, 2026-11-28): later. In v1 the orchestrator's markdown appears
     in the topic as plain text with its marks visible, and the user's bold or code arrives without its marks.
-14. **What a voice note may do (§5.6).** Not answered yet. Recommended, and shown: the user's own Telegram voice
-    note (not forwarded, not through a bot) is taken as their request, in a frame of its own, and anything that
-    needs their say-so is first confirmed by a tap on, or a typed reply to, a new question that names the action and
-    its target; all other audio is data. Choosing this accepts that the confirmation is a rule of the orchestrator's
-    briefing: apart from the checks that commands already make for consent, nothing enforces it, the test suite
-    checks only that the briefing carries it, and the behaviour is checked only in the live test (§8.21). The
-    alternatives: every transcription is data only (safest, but then the orchestrator should not act on a spoken
-    request without asking each time), or the transcription counts as the user's typed words (simplest, but invented
-    or misheard text could then approve a merge or a deletion).
+14. **What a voice note may do (§5.6).** Answered (user, 2026-11-29): as recommended. The user's own Telegram voice
+    note (not forwarded, not through a bot) is taken as their request, in a frame of its own; anything that needs
+    their say-so is first confirmed by a new question that names the action and its target, and only a tap on that
+    question, or a typed reply to it, counts; all other audio is data. The user also accepts that this confirmation
+    is a rule of the orchestrator's briefing that no command enforces: apart from the checks that commands already
+    make for consent, nothing enforces it, the test suite checks only that the briefing carries it, and the
+    behaviour is checked only in the live test (§8.21). Not chosen: every transcription as data only, and a
+    transcription counting as the user's typed words.
 15. **Should the topic show the transcription (§5.6)?** The user has not been asked. Shown: no; the text is in the
     web chat, and Telegram gets only a notice when transcription fails. Replying with the text in the topic would
     let a user who only has Telegram see what was understood, and would put that text on Telegram's servers. On a
