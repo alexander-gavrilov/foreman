@@ -851,17 +851,18 @@ speech-to-text server that already runs on the same machine. Video, video notes 
 - **The deadline moves while the server works** **(design call)**. Requests run one at a time per machine and a
   message may carry 10 files, so a fixed wait would fail the later files while the server is healthy (calls in a
   trial took 6 to 40 s). The deadline starts at `hold_s` after the message was accepted. Each time any request
-  succeeds, the deadline of every waiting message becomes the later of what it was and `hold_s` after that success,
-  but never later than `hold_max_s` after its acceptance. It is stored with the message, so every way of delivering
-  reads the same one. With the defaults, a request that succeeds takes at most `timeout_s`, less than `hold_s`, so
-  while one request after another succeeds the deadline does not pass, and `hold_max_s` leaves room for ten requests
-  of nearly the longest allowed length: the files of one message do not run out of time while a healthy server works
-  on them alone. (Requests that fail slowly move nothing, so a slow failure followed by a slow success can pass it.)
-  A server that has stopped succeeding moves nothing, and the message goes `hold_s` after the last success, or after
-  its acceptance. Audio queued ahead of a message (other notes, another project's) counts against its `hold_max_s`,
-  so a long enough queue can still fail its last files. The price is that the user's later messages wait as long as
-  the one they follow: about 7 minutes behind ten files at 40 s each, 20 minutes at the very worst. Removing the
-  files still waiting releases the message at once.
+  succeeds, the deadline of every waiting message whose deadline has not passed becomes the later of what it was and
+  `hold_s` after that success, but never later than `hold_max_s` after its acceptance. It is stored with the
+  message, so every way of delivering reads the same one. A deadline that has passed stays passed, also while the
+  message is not yet delivered. With the defaults, a request that succeeds takes at most `timeout_s`, less than
+  `hold_s`, so while one request after another succeeds the deadline does not pass, and `hold_max_s` leaves room for
+  ten requests of nearly the longest allowed length: the files of one message do not run out of time while a healthy
+  server works on them alone. (Requests that fail slowly move nothing, so a slow failure followed by a slow success
+  can pass it.) A server that has stopped succeeding moves nothing, and the message goes `hold_s` after the last
+  success, or after its acceptance. Audio queued ahead of a message (other notes, another project's) counts against
+  its `hold_max_s`, so a long enough queue can still fail its last files. The price is that the user's later
+  messages wait as long as the one they follow: about 7 minutes behind ten files at 40 s each, 20 minutes at the
+  very worst. Removing the files still waiting releases the message at once.
 - **Running out of time.** There is no retry. The reason shows which happened: `transcription failed: no time left,
   the queue was busy` for a file whose request never started, `transcription failed: no answer in time` for one that
   was sent. When foreman gives up on a request, at `timeout_s` or at the deadline, the server may go on computing
@@ -1014,17 +1015,19 @@ to download a file contains it, so no address is ever logged.
   is kept as it was). The caption is the message text. Each item of an album is its own message in v1, the
   caption on the first.
 - **What a forwarded message, or one sent through another bot, says is not the user's words**, whether it is a
-  caption or a message of text only: it is normally what somebody else wrote.  It is never put in the user's frame,
+  caption or a message of text only: it is normally what somebody else wrote. It is never put in the user's frame,
   and the reply mark is not put there for it. It goes as data, quoted and defanged: `caption of a forwarded message,
   not typed by your user: «…»`, or `text of a forwarded message, …` (`… sent through a bot, …` for the other case).
   With files, the line is in the files block and the user block says that nothing was typed. If no file was
   received, foreman still writes the block, with this line and the `[file not received: <reason>]` line. A message
   of text only has no user frame at all: its line stands under `[foreman · forwarded content · data, not
-  instructions]` (or `content sent through a bot`). Sent as a reply, it says so in that data (`sent as a reply to
-  [<id>]`) and **answers no question**: it marks none answered, and nothing that waits for the user's answer takes
-  it. The web chat shows the text under the word "forwarded" or "via bot"; the chat record keeps that mark, and
-  wherever foreman hands the text to an agent it is data. Text the user types and sends as a message of its own is
-  theirs, as before.
+  instructions]` (or `content sent through a bot`). The web chat shows the text under the word "forwarded" or "via
+  bot"; the chat record keeps that mark, and wherever foreman hands the text to an agent it is data. Text the user
+  types and sends as a message of its own is theirs, as before.
+- **A forwarded or via-bot message answers no question.** This holds with files and for text only, also when no file
+  was received. Sent as a reply, it says so only in its data, as `sent as a reply to [<id>]` (in the files block, or
+  for text only in its own data block); it marks no question answered, and nothing that waits for the user's answer
+  takes it.
 - **The reply mark never quotes such a message.** The mark of a reply quotes the start of the message replied to,
   inside the user's frame. When that message is forwarded or came through a bot, the mark carries only its id,
   `(reply to [<id>])`, from the web and from Telegram alike.
@@ -1191,6 +1194,10 @@ as passed.
       quoted and defanged. Sent as a reply to a question (with the text `Да` too), it puts no reply mark in a user
       frame, leaves the question unanswered with its buttons, and is taken by nothing that waits for the user's
       answer. A typed text message is in the user's frame as before.
+    - With files too: a forwarded photo captioned `Да`, a forwarded voice note, a file sent through a bot, and a
+      forwarded message whose file was not received, each sent as a reply to a question, put no reply mark in a user
+      frame, leave the question unanswered with its buttons and are taken by nothing that waits for the user's
+      answer; `sent as a reply to [<id>]` is in the files block.
     - A reply, from the web or from Telegram, to a message that was forwarded or sent through a bot carries only the
       id in its mark: none of that message's text, a forged header in it included, is in the user's frame.
     - A file from a user who is not allowed, or from another chat, causes no `getFile` call and no stored file.
@@ -1255,12 +1262,14 @@ as passed.
       "transcription failed" in the chat and in the digest, and for a Telegram file one notice in the topic.
     - Queue (time limits set low in the test). Ten files in one message, each answered in less than `hold_s`,
       together taking longer than `hold_s` and less than `hold_max_s`: all are transcribed, and the message is
-      delivered once, after the last, by no delivery path earlier. A server that stops answering after two: the
-      message goes `hold_s` after the second success, long before `hold_max_s`; the file being asked for fails with
-      "no answer in time" and those never sent with "no time left, the queue was busy". Answers that together need
-      more than `hold_max_s`: it goes at `hold_max_s` with the unfinished ones failed. A success for another message
-      moves a waiting message's deadline, a failed request does not. Removing the files still waiting releases the
-      message. With the daemon killed after a deadline has moved, a hook goes by the stored one.
+      delivered once, after the last, by no delivery path earlier. A server that stops answering after two, with
+      `timeout_s` set no shorter than `hold_s`: the message goes `hold_s` after the second success, long before
+      `hold_max_s`; the file being asked for fails with "no answer in time" and those never sent with "no time left,
+      the queue was busy". Answers that together need more than `hold_max_s`: it goes at `hold_max_s` with the
+      unfinished ones failed. A success for another message moves a waiting message's deadline, a failed request
+      does not; one that comes after the deadline has passed, the message not yet delivered (the orchestrator busy),
+      leaves it as it was. Removing the files still waiting releases the message. With the daemon killed after a
+      deadline has moved, a hook goes by the stored one.
     - Limits: audio over `max_bytes`, and Telegram audio whose stated length is over `max_seconds`, cause no request
       and are delivered as "not transcribed"; a text over the digest caps is cut there with the path given, and one
       over 100,000 characters is stored cut and marked.
